@@ -19,8 +19,8 @@ persistence = ["dep:serde_json"]
 
 [dependencies]
 egui = "0.33"
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", optional = true }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
