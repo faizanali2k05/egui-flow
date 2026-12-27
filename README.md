@@ -35,7 +35,7 @@ The complete runnable model examples are in `examples/`; an application normally
 
 ## Features
 
-The model provides typed input/output ports, connection validation hooks, three edge styles, stable IDs, node metadata, JSON persistence, selection, multi-selection, box selection APIs, node resizing and collapsing, copy/paste, keyboard deletion, undo/redo, grid snapping, viewport transforms, fit-to-view, minimap rendering, context-click reporting, and custom node/port painting hooks. The benchmark covers constructing a 1,000-node graph.
+The model provides typed input/output ports, connection validation hooks, three edge styles, stable IDs, node metadata, JSON persistence, selection, multi-selection, box selection APIs, node resizing and collapsing, connection-preserving copy/paste, atomic keyboard deletion, undo/redo, grid snapping, viewport transforms, fit-to-view, minimap rendering, context-click reporting, and custom node/port painting hooks. The benchmark covers constructing a 1,000-node graph.
 
 ## Tutorial: custom nodes and persistence
 
@@ -51,9 +51,32 @@ fn save_and_restore(graph: &egui_flow_editor::Graph) -> Result<egui_flow_editor:
 
 Implement `ConnectionValidator` when port `kind` strings need application-specific compatibility rules. Implement `NodeRenderer` or `PortRenderer` when the default painter does not match the application’s visual language.
 
+## Validating and ordering graphs (0.1.1)
+
+Use `Graph::validate()` after editing graph data directly, or after loading a graph
+through a custom persistence format. Invalid geometry, inconsistent IDs,
+duplicate port IDs, dangling edges and invalid identifier counters are reported.
+
+For workflow applications, `Graph::topological_order()` returns all nodes in a
+deterministic dependency order, including disconnected nodes. A cycle returns
+`GraphOrderError::Cycle`. Cycles remain valid for editors such as state machines.
+
+```rust
+use egui_flow_editor::{Graph, Node, Point};
+
+let mut graph = Graph::new();
+let first = graph.add_node(Node::new("First", Point::default()));
+assert!(graph.validate().is_ok());
+assert_eq!(graph.topological_order().unwrap(), vec![first]);
+```
+
+Selected nodes copied and pasted together retain connections between them, with
+new node, port and edge IDs. Connections to unselected nodes are omitted.
+Paste and deletion are each one undoable action.
+
 ## Compatibility and security
 
-The MSRV is Rust 1.88 and the crate targets platforms supported by egui. Graph JSON is application data: validate its size and contents before loading untrusted files, and do not treat node metadata as executable code. The library uses no unsafe Rust and does not perform I/O, networking, or code execution.
+The MSRV is Rust 1.88 and the crate targets platforms supported by egui. Graph JSON is application data. `Graph::from_json()` and `Graph::to_json()` now check structural validity. For untrusted input, use `Graph::from_json_with_limit(json, max_bytes)` and choose an application-appropriate byte limit; enforce that limit while reading the file too. Custom Serde deserialization should be followed by `Graph::validate()`. Application-specific port typing and metadata validation remain the host's responsibility; do not treat node metadata as executable code. The library uses no unsafe Rust and does not perform I/O, networking, or code execution.
 
 For large graphs, keep expensive application work outside `show`, use stable metadata rather than cloning external resources into nodes, and benchmark the graph shape that matters to your product. The included stress example is a construction smoke test, not a claim about a particular frame rate.
 

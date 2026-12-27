@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use egui::{Align2, Color32, FontId, Id, Key, Painter, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 
+mod validation;
+pub use validation::{GraphOrderError, GraphValidationError};
+
 /// A stable identifier for a node.
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize,
@@ -273,7 +276,7 @@ impl std::fmt::Display for ConnectionError {
 impl std::error::Error for ConnectionError {}
 
 /// A data-only graph that can be persisted without egui.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Graph {
     nodes: BTreeMap<NodeId, Node>,
     edges: BTreeMap<EdgeId, Edge>,
@@ -282,15 +285,22 @@ pub struct Graph {
     next_edge: u64,
 }
 
+impl Default for Graph {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Graph {
     /// Creates an empty graph.
     #[must_use]
     pub fn new() -> Self {
         Self {
+            nodes: BTreeMap::new(),
+            edges: BTreeMap::new(),
             next_node: 1,
             next_port: 1,
             next_edge: 1,
-            ..Self::default()
         }
     }
     /// Inserts a node and returns its stable identifier.
@@ -388,15 +398,37 @@ impl Graph {
         }
         Some(result)
     }
-    /// Serializes the graph as pretty JSON.
+    /// Serializes a structurally valid graph as pretty JSON.
+    ///
+    /// Returns an error when the graph fails structural validation.
     #[cfg(feature = "persistence")]
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        self.validate()
+            .map_err(<serde_json::Error as serde::ser::Error>::custom)?;
         serde_json::to_string_pretty(self)
     }
-    /// Deserializes a graph from JSON.
+    /// Deserializes and structurally validates a graph from JSON.
+    ///
+    /// For externally supplied data, consider
+    /// [`Self::from_json_with_limit`] to reject oversized input first.
     #[cfg(feature = "persistence")]
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(json)
+        let graph: Self = serde_json::from_str(json)?;
+        graph
+            .validate()
+            .map_err(<serde_json::Error as serde::de::Error>::custom)?;
+        Ok(graph)
+    }
+    /// Deserializes a graph after enforcing a caller-selected byte limit.
+    ///
+    /// Returns an error before parsing when the UTF-8 input exceeds the limit.
+    /// Structural validation is still performed by [`Self::from_json`].
+    #[cfg(feature = "persistence")]
+    pub fn from_json_with_limit(json: &str, max_bytes: usize) -> Result<Self, serde_json::Error> {
+        if json.len() > max_bytes {
+            return Err(serde::de::Error::custom("graph JSON exceeds byte limit"));
+        }
+        Self::from_json(json)
     }
     fn alloc_node(&mut self) -> NodeId {
         let id = NodeId(self.next_node);
@@ -488,6 +520,7 @@ pub struct EditorState {
     snap_enabled: bool,
     grid_size: f32,
     clipboard: Vec<Node>,
+    clipboard_edges: Vec<Edge>,
 }
 
 impl Default for EditorState {
@@ -501,6 +534,7 @@ impl Default for EditorState {
             snap_enabled: true,
             grid_size: 16.0,
             clipboard: Vec::new(),
+            clipboard_edges: Vec::new(),
         }
     }
 }
@@ -679,6 +713,7 @@ impl Editor {
         if self.graph != before {
             self.push_undo(before);
         }
+        self.prune_selection();
         Ok(())
     }
     /// Undoes the most recent command.
@@ -688,6 +723,7 @@ impl Editor {
         };
         self.history.redo.push(self.graph.clone());
         self.graph = previous;
+        self.prune_selection();
         true
     }
     /// Redoes the most recently undone command.
@@ -697,6 +733,7 @@ impl Editor {
         };
         self.history.undo.push(self.graph.clone());
         self.graph = next;
+        self.prune_selection();
         true
     }
     /// Selects a node, optionally retaining existing selection.
@@ -705,7 +742,9 @@ impl Editor {
             self.state.selected_nodes.clear();
             self.state.selected_edges.clear();
         }
-        self.state.selected_nodes.insert(id);
+        if self.graph.node(id).is_some() {
+            self.state.selected_nodes.insert(id);
+        }
     }
     /// Selects an edge, optionally retaining existing selection.
     pub fn select_edge(&mut self, id: EdgeId, additive: bool) {
@@ -713,7 +752,9 @@ impl Editor {
             self.state.selected_nodes.clear();
             self.state.selected_edges.clear();
         }
-        self.state.selected_edges.insert(id);
+        if self.graph.edges.contains_key(&id) {
+            self.state.selected_edges.insert(id);
+        }
     }
     /// Clears selection.
     pub fn clear_selection(&mut self) {
@@ -750,15 +791,21 @@ impl Editor {
     pub fn set_collapsed(&mut self, id: NodeId, collapsed: bool) -> Result<(), ConnectionError> {
         self.execute(Command::SetCollapsed { id, collapsed })
     }
-    /// Deletes selected nodes and edges.
+    /// Deletes selected nodes and edges as one undoable operation.
     pub fn delete_selected(&mut self) {
-        let nodes = self.state.selected_nodes.iter().copied().collect();
-        let edges = self.state.selected_edges.iter().copied().collect();
-        let _ = self.execute(Command::RemoveNodes(nodes));
-        let _ = self.execute(Command::RemoveEdges(edges));
+        let before = self.graph.clone();
+        for id in &self.state.selected_nodes {
+            self.graph.remove_node(*id);
+        }
+        for id in &self.state.selected_edges {
+            self.graph.remove_edge(*id);
+        }
+        if self.graph != before {
+            self.push_undo(before);
+        }
         self.clear_selection();
     }
-    /// Copies selected nodes.
+    /// Copies selected nodes and connections between those nodes.
     pub fn copy_selected(&mut self) -> usize {
         self.state.clipboard = self
             .state
@@ -766,21 +813,67 @@ impl Editor {
             .iter()
             .filter_map(|id| self.graph.node(*id).cloned())
             .collect();
+        self.state.clipboard_edges = self
+            .graph
+            .edges()
+            .filter(|edge| {
+                self.state.selected_nodes.contains(&edge.from.node)
+                    && self.state.selected_nodes.contains(&edge.to.node)
+            })
+            .cloned()
+            .collect();
         self.state.clipboard.len()
     }
-    /// Pastes copied nodes with a small offset and selects them.
+    /// Pastes copied nodes with fresh node, port, and edge identifiers.
+    ///
+    /// Internal connections are restored; links to external nodes are omitted.
+    /// The entire paste is one undoable operation.
     pub fn paste(&mut self) -> Vec<NodeId> {
         let nodes = self.state.clipboard.clone();
+        if nodes.is_empty() {
+            return Vec::new();
+        }
+        let before = self.graph.clone();
+        let mut remap = BTreeMap::new();
         let mut ids = Vec::new();
         self.clear_selection();
         for mut node in nodes {
+            let old_id = node.id;
+            let old_ports: Vec<_> = node.ports.iter().map(|port| port.id).collect();
             node.position.x += 32.0;
             node.position.y += 32.0;
             let id = self.graph.add_node(node);
+            if let Some(pasted) = self.graph.node(id) {
+                for (old_port, port) in old_ports.into_iter().zip(&pasted.ports) {
+                    remap.insert(
+                        (old_id, old_port),
+                        PortRef {
+                            node: id,
+                            port: port.id,
+                        },
+                    );
+                }
+            }
             ids.push(id);
             self.state.selected_nodes.insert(id);
         }
+        for edge in &self.state.clipboard_edges {
+            let from = remap.get(&(edge.from.node, edge.from.port));
+            let to = remap.get(&(edge.to.node, edge.to.port));
+            if let (Some(&from), Some(&to)) = (from, to) {
+                let _ = self.graph.connect(from, to, edge.style);
+            }
+        }
+        self.push_undo(before);
         ids
+    }
+    fn prune_selection(&mut self) {
+        self.state
+            .selected_nodes
+            .retain(|id| self.graph.nodes.contains_key(id));
+        self.state
+            .selected_edges
+            .retain(|id| self.graph.edges.contains_key(id));
     }
     fn push_undo(&mut self, graph: Graph) {
         self.history.undo.push(graph);
@@ -1205,6 +1298,7 @@ mod tests {
             Err(ConnectionError::WrongDirection)
         );
     }
+    #[cfg(feature = "persistence")]
     #[test]
     fn graph_round_trips_json() {
         let mut graph = Graph::new();
