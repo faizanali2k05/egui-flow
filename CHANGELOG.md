@@ -11,6 +11,9 @@
   record paste and deletion as single undoable operations.
 - Prune stale selections after graph changes and make Graph::default() use
   the same identifier allocation as Graph::new().
+- Set the minimum serde_json version to 1.0.157 to address
+  RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659; refresh
+  locked Serde versions and pin-project-lite.
 - Add regression tests and check builds with persistence disabled.
 
 ## 0.1.0 - 2026-10-11
