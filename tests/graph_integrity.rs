@@ -56,11 +56,17 @@ fn validation_rejects_inconsistent_ids_geometry_and_missing_endpoints() {
 
     let mut bad = graph.clone();
     bad.node_mut(a).unwrap().size = Size::new(-1.0, 100.0);
-    assert_eq!(bad.validate(), Err(GraphValidationError::InvalidGeometry(a)));
+    assert_eq!(
+        bad.validate(),
+        Err(GraphValidationError::InvalidGeometry(a))
+    );
 
     let mut bad = graph.clone();
     bad.node_mut(a).unwrap().position.x = f32::NAN;
-    assert_eq!(bad.validate(), Err(GraphValidationError::InvalidGeometry(a)));
+    assert_eq!(
+        bad.validate(),
+        Err(GraphValidationError::InvalidGeometry(a))
+    );
 
     let mut bad = graph.clone();
     let duplicate = graph.node(a).unwrap().ports[0].id;
