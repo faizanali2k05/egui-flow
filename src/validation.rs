@@ -93,14 +93,18 @@ impl Graph {
             if key != edge.id {
                 return Err(GraphValidationError::EdgeIdMismatch(key));
             }
-            let from = self.find_port(edge.from).ok_or(GraphValidationError::InvalidEdge(
-                key,
-                ConnectionError::MissingPort(edge.from),
-            ))?;
-            let to = self.find_port(edge.to).ok_or(GraphValidationError::InvalidEdge(
-                key,
-                ConnectionError::MissingPort(edge.to),
-            ))?;
+            let from = self
+                .find_port(edge.from)
+                .ok_or(GraphValidationError::InvalidEdge(
+                    key,
+                    ConnectionError::MissingPort(edge.from),
+                ))?;
+            let to = self
+                .find_port(edge.to)
+                .ok_or(GraphValidationError::InvalidEdge(
+                    key,
+                    ConnectionError::MissingPort(edge.to),
+                ))?;
             if edge.from.node == edge.to.node {
                 return Err(GraphValidationError::InvalidEdge(
                     key,
